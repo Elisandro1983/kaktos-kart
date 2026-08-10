@@ -31,7 +31,10 @@ const BUILD_3D = {
   twin: { rTop: 1.1, rBot: 1.3, h: 2.6, armY: 2.7, armAngle: Math.PI / 2.3, armRaised: true },
 };
 
-const ITEM_TYPES = ["turbo", "trap", "banana", "lightning", "green_shell", "red_shell", "blue_shell", "star", "boo", "bullet", "fake_box"];
+// "Bill Bala" (bullet) removed by request — it only got in the way (locked
+// steering/AI control on the holder with no real payoff) rather than adding
+// fun. See Kart.bulletTimer removal further down for the matching cleanup.
+const ITEM_TYPES = ["turbo", "trap", "banana", "lightning", "green_shell", "red_shell", "blue_shell", "star", "boo", "fake_box"];
 const ITEM_LABELS = {
   turbo: "Turbo",
   trap: "Espinhos",
@@ -42,7 +45,6 @@ const ITEM_LABELS = {
   blue_shell: "Casco Azul",
   star: "Estrela",
   boo: "Fantasma",
-  bullet: "Bill Bala",
   fake_box: "Caixa Falsa",
 };
 const ITEM_EMOJIS = {
@@ -55,7 +57,6 @@ const ITEM_EMOJIS = {
   blue_shell: "🔵",
   star: "⭐",
   boo: "👻",
-  bullet: "🚀",
   fake_box: "📦",
 };
 const ITEM_WEIGHTS = {
@@ -68,7 +69,6 @@ const ITEM_WEIGHTS = {
   blue_shell: 10,
   star: 10,
   boo: 10,
-  bullet: 10,
   fake_box: 10,
 };
 
@@ -364,6 +364,7 @@ function stopRace() {
   cancelAnimationFrame(state.rafId);
   clearInterval(state.countdownTimer);
   clearTimeout(state.resultsTimer);
+  stopEngineSound();
   disposeScene(state.scene);
   state.scene = null;
   state.renderer?.dispose();
@@ -420,34 +421,86 @@ function bindInterface() {
 const MUSIC_BPM = 138;
 const MUSIC_STEP_TIME = 60 / MUSIC_BPM / 4;
 const MUSIC_STEP_COUNT = 16;
-const MUSIC_BAR_COUNT = 4;
-const MUSIC_KICK_STEPS = new Set([0, 3, 6, 8, 11, 14]);
-const MUSIC_CLAP_STEPS = new Set([4, 12]);
-const MUSIC_OPEN_HAT_STEPS = new Set([14]);
+// Default drum pattern, used by any bar that doesn't specify its own —
+// most of the "verse" bars below just reuse this.
+const MUSIC_DEFAULT_KICK = [0, 3, 6, 8, 11, 14];
+const MUSIC_DEFAULT_CLAP = [4, 12];
+const MUSIC_DEFAULT_OPEN_HAT = [14];
 
+// Music rework (was: 4 bars, identical drum pattern every bar, looping
+// forever — read as very repetitive after a minute). Same chord loop
+// (Em–C–G–D, the same one Mario Kart-style arcade tracks lean on constantly)
+// but stretched into a proper 8-bar arrangement with real dynamics: a
+// verse, a stripped-down breakdown, a rising buildup, and a dense "drop"
+// with an extra arpeggio layer — so the loop is twice as long *and* the
+// energy actually goes somewhere instead of sitting flat. Per-bar kick/clap
+// /openHat let the drums vary instead of being a fixed global pattern.
 const MUSIC_BARS = [
-  {
+  { // 0 — verse (Em)
     bass: [41.2, 0, 41.2, 0, 61.74, 0, 41.2, 0, 49.0, 0, 41.2, 0, 61.74, 73.42, 0, 0],
     pad: [164.81, 196.0, 246.94],
     lead: { 1: 329.63, 3: 392.0, 5: 440.0, 7: 392.0, 9: 329.63, 11: 587.33, 13: 493.88, 15: 440.0 },
   },
-  {
+  { // 1 — verse (C)
     bass: [32.7, 0, 32.7, 0, 49.0, 0, 32.7, 0, 41.2, 0, 32.7, 0, 49.0, 55.0, 0, 0],
     pad: [130.81, 164.81, 196.0],
     lead: { 1: 261.63, 3: 329.63, 5: 392.0, 7: 329.63, 9: 261.63, 11: 440.0, 13: 392.0, 15: 329.63 },
   },
-  {
+  { // 2 — verse (G), a touch busier to lead into the fill
     bass: [49.0, 0, 49.0, 0, 73.42, 0, 49.0, 0, 61.74, 0, 49.0, 0, 73.42, 82.41, 0, 0],
     pad: [98.0, 123.47, 146.83],
     lead: { 1: 392.0, 3: 440.0, 5: 493.88, 7: 440.0, 9: 392.0, 11: 659.25, 13: 587.33, 15: 493.88 },
+    kick: [0, 3, 6, 8, 10, 11, 14],
+    openHat: [6, 14],
   },
-  {
+  { // 3 — verse (D) with a small fill into the breakdown
     bass: [36.71, 0, 36.71, 0, 55.0, 0, 36.71, 0, 46.25, 0, 36.71, 0, 55.0, 61.74, 73.42, 82.41],
     pad: [146.83, 185.0, 220.0],
     lead: { 1: 293.66, 3: 369.99, 5: 440.0, 7: 369.99, 9: 293.66, 11: 493.88, 13: 440.0, 14: 369.99, 15: 440.0 },
     fill: true,
   },
+  { // 4 — breakdown (Em): pull almost everything out so the drop lands hard
+    bass: [41.2, 0, 0, 0, 0, 0, 0, 0, 41.2, 0, 0, 0, 0, 0, 0, 0],
+    pad: [164.81, 196.0, 246.94],
+    lead: {},
+    kick: [0, 8],
+    clap: [],
+    openHat: [],
+    breakdown: true,
+  },
+  { // 5 — buildup (C): hats creep back in, a rising arp teases the drop
+    bass: [32.7, 0, 0, 0, 32.7, 0, 0, 0, 41.2, 0, 0, 0, 49.0, 0, 55.0, 0],
+    pad: [130.81, 164.81, 196.0],
+    lead: {},
+    arp: { 2: 392.0, 6: 440.0, 10: 523.25, 12: 587.33, 13: 659.25, 14: 783.99, 15: 880.0 },
+    kick: [0, 4, 8, 12],
+    clap: [12],
+    openHat: [2, 6, 10, 12, 13, 14, 15],
+    buildup: true,
+  },
+  { // 6 — drop (G): the energetic peak — dense kick/clap, lead + arp together
+    bass: [49.0, 49.0, 0, 49.0, 73.42, 0, 49.0, 49.0, 61.74, 0, 49.0, 49.0, 73.42, 0, 82.41, 0],
+    pad: [98.0, 123.47, 146.83],
+    lead: { 1: 392.0, 5: 493.88, 9: 392.0, 13: 587.33 },
+    arp: { 3: 587.33, 7: 659.25, 11: 587.33, 15: 493.88 },
+    kick: [0, 2, 3, 6, 8, 10, 11, 14],
+    clap: [4, 8, 12],
+    openHat: [6, 14],
+    crashIn: true,
+  },
+  { // 7 — drop continues (D), big fill back into the loop
+    bass: [36.71, 36.71, 0, 36.71, 55.0, 0, 36.71, 36.71, 46.25, 0, 36.71, 36.71, 55.0, 61.74, 73.42, 82.41],
+    pad: [146.83, 185.0, 220.0],
+    lead: { 1: 440.0, 5: 587.33, 9: 440.0 },
+    arp: { 3: 659.25, 7: 739.99, 11: 659.25 },
+    kick: [0, 2, 3, 6, 8, 10, 11, 12, 13, 14, 15],
+    clap: [4, 12],
+    openHat: [6, 12, 13, 14, 15],
+    fill: true,
+    bigFill: true,
+  },
 ];
+const MUSIC_BAR_COUNT = MUSIC_BARS.length;
 
 let audioCtx = null;
 let musicGain = null;
@@ -545,6 +598,72 @@ function playHitSound() {
   osc.stop(time + 0.22);
 }
 
+// Engine hum for the player's own kart — the car used to be completely
+// silent except for one-shot pickup/use/hit stingers. Two slightly
+// detuned sawtooth oscillators through a lowpass filter, both tracking
+// the player's current speed each frame: idles low and mellow, climbs in
+// pitch/brightness/volume under acceleration, like a simple engine rev.
+// Scoped to the player's own kart only (no per-AI/remote engine — that
+// would need spatial audio to sound right and adds a lot of nodes for
+// limited payoff in a casual game).
+let engineOsc1 = null;
+let engineOsc2 = null;
+let engineFilter = null;
+let engineGain = null;
+
+function ensureEngineSound() {
+  ensureAudio();
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  if (engineOsc1) return;
+  engineOsc1 = audioCtx.createOscillator();
+  engineOsc1.type = "sawtooth";
+  engineOsc1.frequency.value = 55;
+  engineOsc2 = audioCtx.createOscillator();
+  engineOsc2.type = "sawtooth";
+  engineOsc2.frequency.value = 55;
+  engineOsc2.detune.value = 11; // slight beating, less like a pure buzz
+  engineFilter = audioCtx.createBiquadFilter();
+  engineFilter.type = "lowpass";
+  engineFilter.frequency.value = 260;
+  engineGain = audioCtx.createGain();
+  engineGain.gain.value = 0;
+  engineOsc1.connect(engineFilter);
+  engineOsc2.connect(engineFilter);
+  engineFilter.connect(engineGain);
+  engineGain.connect(sfxGain); // sfxGain already respects the mute toggle
+  engineOsc1.start();
+  engineOsc2.start();
+}
+
+function updateEngineSound(kart) {
+  if (!audioCtx || !engineGain || !kart) return;
+  const speedRatio = Math.min(1, Math.abs(kart.speed) / 55);
+  const now = audioCtx.currentTime;
+  const smoothing = 0.09;
+  engineOsc1.frequency.setTargetAtTime(52 + speedRatio * 150, now, smoothing);
+  engineOsc2.frequency.setTargetAtTime((52 + speedRatio * 150) * 1.006, now, smoothing);
+  engineFilter.frequency.setTargetAtTime(220 + speedRatio * 2400, now, smoothing);
+  engineGain.gain.setTargetAtTime(0.045 + speedRatio * 0.085, now, smoothing);
+}
+
+function fadeOutEngineSound() {
+  if (!audioCtx || !engineGain) return;
+  engineGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.25);
+}
+
+function stopEngineSound() {
+  engineOsc1?.stop();
+  engineOsc2?.stop();
+  engineOsc1?.disconnect();
+  engineOsc2?.disconnect();
+  engineFilter?.disconnect();
+  engineGain?.disconnect();
+  engineOsc1 = null;
+  engineOsc2 = null;
+  engineFilter = null;
+  engineGain = null;
+}
+
 function playKick(time) {
   const osc = audioCtx.createOscillator();
   osc.type = "sine";
@@ -615,21 +734,50 @@ function playClap(time) {
   playNoiseTo(musicGain, time, 0.18, 1700, "bandpass", 0.32);
 }
 
+// A softer, shorter-plucked cousin of playLead — layered alongside the lead
+// on the high-energy "drop" bars so they read as one bigger, busier
+// arrangement instead of just a louder version of the verse.
+function playArp(freq, time, duration) {
+  const osc = audioCtx.createOscillator();
+  osc.type = "triangle";
+  osc.frequency.value = freq;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(0.11, time + 0.006);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + duration);
+  osc.connect(gain);
+  gain.connect(musicGain);
+  osc.start(time);
+  osc.stop(time + duration + 0.02);
+}
+
+// Bright noise swell marking a section change (the drop hitting on bar 6).
+function playCrash(time) {
+  playNoiseTo(musicGain, time, 0.9, 5500, "highpass", 0.16);
+}
+
 function scheduleMusicStep() {
   if (!audioCtx) return;
   const now = audioCtx.currentTime + 0.02;
   const step = musicStep % MUSIC_STEP_COUNT;
   const barIndex = Math.floor(musicStep / MUSIC_STEP_COUNT) % MUSIC_BAR_COUNT;
   const bar = MUSIC_BARS[barIndex];
+  const kickSteps = bar.kick || MUSIC_DEFAULT_KICK;
+  const clapSteps = bar.clap || MUSIC_DEFAULT_CLAP;
+  const openHatSteps = bar.openHat || MUSIC_DEFAULT_OPEN_HAT;
+  const bigFillRoll = bar.bigFill && step >= 12; // steps 12-15: rapid kick roll into the loop restart
 
-  if (step === 0) playPad(bar.pad, now, MUSIC_STEP_TIME * 15);
-  if (MUSIC_KICK_STEPS.has(step)) playKick(now);
-  if (bar.fill && step === 15) playKick(now);
-  if (MUSIC_CLAP_STEPS.has(step)) playClap(now);
-  playHihat(now, MUSIC_OPEN_HAT_STEPS.has(step) || (bar.fill && step === 15));
+  if (step === 0) {
+    playPad(bar.pad, now, MUSIC_STEP_TIME * 15);
+    if (bar.crashIn) playCrash(now);
+  }
+  if (kickSteps.includes(step) || bigFillRoll) playKick(now);
+  if (clapSteps.includes(step)) playClap(now);
+  playHihat(now, openHatSteps.includes(step) || bigFillRoll);
   const bassFreq = bar.bass[step];
   if (bassFreq) playBass(bassFreq, now, MUSIC_STEP_TIME * 1.7);
   if (bar.lead[step]) playLead(bar.lead[step], now, MUSIC_STEP_TIME * 1.3);
+  if (bar.arp && bar.arp[step]) playArp(bar.arp[step], now, MUSIC_STEP_TIME * 0.9);
   musicStep += 1;
 }
 
@@ -696,6 +844,7 @@ function togglePause() {
   state.paused = !state.paused;
   document.getElementById("pauseOverlay").classList.toggle("show", state.paused);
   document.getElementById("pauseBtn").textContent = state.paused ? "▶" : "Ⅱ";
+  if (state.paused) fadeOutEngineSound();
 }
 
 function closestPointInfo(points, pointX, pointZ) {
@@ -808,9 +957,6 @@ function triggerItemUse(kart) {
   } else if (kart.item === "star") {
     kart.starTimer = 7;
     kart.speed += 8;
-  } else if (kart.item === "bullet") {
-    kart.bulletTimer = 4.5;
-    kart.speed = Math.max(kart.speed, 45);
   } else if (kart.item === "boo") {
     // Known limitation: which kart gets robbed is picked from this client's
     // own local view (each peer only knows other real players' positions,
@@ -1063,7 +1209,6 @@ class Kart {
     this.shrinkTimer = 0;
     this.starTimer = 0;
     this.ghostTimer = 0;
-    this.bulletTimer = 0;
     this.isDrifting = false;
     this.driftDir = 0;
     this.driftCharge = 0;
@@ -1137,15 +1282,10 @@ class Kart {
       acceleration *= 1.2;
     }
     if (this.ghostTimer > 0) this.ghostTimer -= deltaTime;
-    if (this.bulletTimer > 0) {
-      this.bulletTimer -= deltaTime;
-      maxSpeed = 70;
-      acceleration *= 1.8;
-    }
 
     if (this.finished) {
       this.speed *= 0.92;
-    } else if (this.slowTimer <= 0 && this.isPlayer && this.bulletTimer <= 0) {
+    } else if (this.slowTimer <= 0 && this.isPlayer) {
       let throttle = 0;
       let steering = 0;
       if (keys.up) throttle = 1;
@@ -1172,9 +1312,6 @@ class Kart {
         }
         this.angle += steering * turnSpeed * deltaTime * (0.4 + Math.min(1, Math.abs(this.speed) / 20));
       }
-    } else if (this.slowTimer <= 0 && this.isPlayer) {
-      this.autoSteer(deltaTime, turnSpeed * 1.1);
-      this.speed += acceleration * 0.9 * deltaTime;
     } else if (this.slowTimer <= 0) {
       this.autoSteer(deltaTime, aiTurnSpeed);
       this.speed += acceleration * 0.8 * deltaTime;
@@ -1898,6 +2035,7 @@ function startRace() {
   updateItemHUD(state.karts[0]);
   startCountdown();
   updateCamera(true);
+  ensureEngineSound();
 
   let lastFrame = performance.now();
   function loop(now) {
@@ -1917,6 +2055,7 @@ function startRace() {
       updateCamera(false);
       drawSpeedometer();
       updateSpeedFX(state.karts[0]);
+      updateEngineSound(state.karts[0]);
       if (state.mode === "online") {
         state.netSendAccum = (state.netSendAccum || 0) + deltaTime;
         if (state.netSendAccum > 0.08) {
@@ -2016,7 +2155,7 @@ function updateTraps(deltaTime) {
 function updateSpeedFX(player) {
   const overlay = document.getElementById("fxOverlay");
   if (!overlay || !player) return;
-  const boosting = player.boostTimer > 0 || player.starTimer > 0 || player.bulletTimer > 0;
+  const boosting = player.boostTimer > 0 || player.starTimer > 0;
   const driftTier = !boosting && player.isDrifting
     ? (player.driftCharge > 1.7 ? "purple" : player.driftCharge > 0.8 ? "orange" : null)
     : null;
@@ -2154,6 +2293,7 @@ function updateHUD() {
 function checkRaceEnd() {
   if (state.karts[0].finished && !state.raceOver) {
     state.raceOver = true;
+    fadeOutEngineSound();
     state.resultsTimer = window.setTimeout(showResults, 900);
   }
 }
