@@ -809,6 +809,41 @@ kbd {
 #webglError.show { display: grid; }
 #webglError strong { display: block; margin-bottom: 8px; color: var(--cream); }
 
+/* Visual polish: a screen-space vignette that reacts to what the player's
+   kart is doing — subtle during a charged drift (matches the kart's own
+   spark color so the feedback reads as one system), stronger and animated
+   during a turbo/star boost. Pure CSS, toggled by a couple of classes from
+   the race loop; costs nothing on the WebGL side. */
+#fxOverlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  box-shadow: inset 0 0 0 0 transparent;
+}
+
+#fxOverlay.drift-orange {
+  opacity: 1;
+  box-shadow: inset 0 0 90px 6px rgba(255, 140, 20, 0.35);
+}
+
+#fxOverlay.drift-purple {
+  opacity: 1;
+  box-shadow: inset 0 0 110px 10px rgba(190, 70, 240, 0.45);
+}
+
+#fxOverlay.boosting {
+  opacity: 1;
+  box-shadow: inset 0 0 140px 18px rgba(255, 170, 60, 0.55);
+  animation: boostPulse 0.5s ease-in-out infinite;
+}
+
+@keyframes boostPulse {
+  0%, 100% { opacity: 0.75; }
+  50% { opacity: 1; }
+}
+
 #hud {
   position: absolute;
   z-index: 5;
@@ -837,6 +872,22 @@ kbd {
 }
 
 .hud-accent { border-color: rgba(248, 184, 78, 0.65); color: var(--sun); }
+
+#connPill {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-color: rgba(233, 94, 131, 0.65);
+  color: #ffd9d9;
+  background: rgba(58, 15, 26, 0.78);
+  animation: connPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes connPulse {
+  0%, 100% { opacity: 0.75; }
+  50% { opacity: 1; }
+}
 
 #pauseBtn {
   display: grid;

@@ -98,11 +98,43 @@ wss.on("connection", (ws) => {
     }
 
     if (message.type === "state") {
-      broadcast(currentRoom, { type: "state", playerId, ...message.data }, playerId);
+      const data = message.data || {};
+      const numbersOk = [data.x, data.z, data.angle, data.totalProgress].every(
+        (value) => typeof value === "number" && Number.isFinite(value)
+      );
+      const lapOk = Number.isInteger(data.lap);
+      // Guard: a malformed/hostile client sending NaN or non-numeric fields
+      // used to be relayed as-is to everyone else in the room. On the
+      // receiving end that NaN flows straight into position math (lerp,
+      // closestPointInfo, etc.), which can freeze or visually break the
+      // race for the *other* players. Drop bad packets instead of relaying them.
+      if (!numbersOk || !lapOk) return;
+      broadcast(
+        currentRoom,
+        {
+          type: "state",
+          playerId,
+          x: data.x,
+          z: data.z,
+          angle: data.angle,
+          lap: data.lap,
+          totalProgress: data.totalProgress,
+          finished: Boolean(data.finished),
+        },
+        playerId
+      );
     }
 
     if (message.type === "emote") {
-      broadcast(currentRoom, { type: "emote", playerId, emoji: message.emoji }, playerId);
+      const emoji = typeof message.emoji === "string" ? message.emoji.slice(0, 8) : null;
+      if (!emoji) return;
+      broadcast(currentRoom, { type: "emote", playerId, emoji }, playerId);
+    }
+
+    if (message.type === "item") {
+      const itemKind = typeof message.itemKind === "string" ? message.itemKind.slice(0, 32) : null;
+      if (!itemKind) return;
+      broadcast(currentRoom, { type: "item", playerId, itemKind }, playerId);
     }
   });
 

@@ -248,6 +248,10 @@ const state = {
   roomPlayers: [],
   remoteKarts: {},
   netSendAccum: 0,
+  reconnectAttempts: 0,
+  reconnectTimer: null,
+  intentionalDisconnect: false,
+  lastConnectPayload: null,
 };
 
 const MULTIPLAYER_SERVER_URL = "ws://localhost:8090";
@@ -323,15 +327,50 @@ function goToCharacterSelect() {
   if (state.currentScreen === "titleScreen") showScreen("menuScreen");
 }
 
+function disposeMaterial(material) {
+  // Materials/textures we intentionally cache and reuse across races (see
+  // questionMarkTexture/guardrailStripeTexture) are flagged persistent so we
+  // don't dispose them out from under the next race.
+  if (material.userData?.persistent) return;
+  Object.keys(material).forEach((key) => {
+    const value = material[key];
+    if (value && value.isTexture && !value.userData?.persistent) value.dispose();
+  });
+  material.dispose();
+}
+
+function disposeScene(scene) {
+  if (!scene) return;
+  scene.traverse((object) => {
+    if (object.isMesh || object.isSprite) {
+      object.geometry?.dispose();
+      if (Array.isArray(object.material)) object.material.forEach(disposeMaterial);
+      else if (object.material) disposeMaterial(object.material);
+    }
+  });
+  if (scene.background?.isTexture && !scene.background.userData?.persistent) scene.background.dispose();
+  scene.clear();
+}
+
+// Bug fix: restarting a race (menu -> race -> menu -> race, or "Correr de novo")
+// used to throw away the previous THREE.Scene without releasing its geometries,
+// materials or canvas textures. The old WebGLRenderer/canvas were also dropped
+// without an explicit dispose, which can exhaust the browser's limited pool of
+// live WebGL contexts after a handful of restarts (context loss => black/frozen
+// track). We now dispose the whole scene graph before tearing down the renderer.
 function stopRace() {
   state.raceActive = false;
   state.raceStarted = false;
   cancelAnimationFrame(state.rafId);
   clearInterval(state.countdownTimer);
   clearTimeout(state.resultsTimer);
+  disposeScene(state.scene);
+  state.scene = null;
   state.renderer?.dispose();
+  state.renderer?.forceContextLoss?.();
   state.renderer = null;
   Object.keys(keys).forEach((key) => { keys[key] = false; });
+  document.getElementById("fxOverlay")?.classList.remove("boosting", "drift-orange", "drift-purple");
 }
 
 function bindInterface() {
@@ -705,8 +744,20 @@ function buildShellMesh(kind) {
   return group;
 }
 
+// Multiplayer fix: item usage (turbo, shells, traps, banana, lightning,
+// star, boo, bullet...) never left the local client before — only raw
+// position/lap data was broadcast (see the "state" message below). That
+// meant real players could never actually hit each other with items, which
+// guts the core kart-battle experience online. We broadcast the item kind
+// the moment the local player uses it; peers replay the exact same
+// triggerItemUse() logic on their copy of that player's remote kart, so
+// trap/shell meshes appear for everyone and can hit anyone (including bots
+// and the receiving player), just like a local single-player race.
 function triggerItemUse(kart) {
   if (!kart?.item || !state.scene) return;
+  if (kart.isPlayer && state.mode === "online") {
+    sendMessage({ type: "item", itemKind: kart.item });
+  }
   if (kart.isPlayer) playUseSound();
   if (kart.item === "turbo") {
     kart.boostTimer = 1.3;
@@ -761,6 +812,11 @@ function triggerItemUse(kart) {
     kart.bulletTimer = 4.5;
     kart.speed = Math.max(kart.speed, 45);
   } else if (kart.item === "boo") {
+    // Known limitation: which kart gets robbed is picked from this client's
+    // own local view (each peer only knows other real players' positions,
+    // not their held item), so the donor can differ slightly between
+    // clients when used online. Fully fixing that needs a server-authoritative
+    // item state, which is a bigger change than this pass covers.
     const donors = state.karts.filter((other) => other !== kart && other.item);
     if (donors.length > 0) {
       const donor = donors[Math.floor(Math.random() * donors.length)];
@@ -1434,16 +1490,45 @@ function addKartAccessory(group, character, build, topY, eyesY) {
   group.add(accessory);
 }
 
+// Visual polish: the sky used to be a 2×512 gradient strip stretched across
+// the screen — functional but flat. Same idea, bigger canvas, with a soft
+// sun glow and a few hand-placed cloud blobs baked in for some atmosphere.
 function createSkyTexture(top, bottom) {
   const canvas = document.createElement("canvas");
-  canvas.width = 2;
+  canvas.width = 512;
   canvas.height = 512;
   const context = canvas.getContext("2d");
+
   const gradient = context.createLinearGradient(0, 0, 0, 512);
   gradient.addColorStop(0, top);
   gradient.addColorStop(1, bottom);
   context.fillStyle = gradient;
-  context.fillRect(0, 0, 2, 512);
+  context.fillRect(0, 0, 512, 512);
+
+  const sunX = 372;
+  const sunY = 168;
+  const glow = context.createRadialGradient(sunX, sunY, 0, sunX, sunY, 190);
+  glow.addColorStop(0, "rgba(255,255,255,0.85)");
+  glow.addColorStop(0.28, "rgba(255,235,190,0.5)");
+  glow.addColorStop(1, "rgba(255,235,190,0)");
+  context.fillStyle = glow;
+  context.fillRect(0, 0, 512, 512);
+  context.beginPath();
+  context.fillStyle = "rgba(255,251,240,0.95)";
+  context.arc(sunX, sunY, 32, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = "rgba(255,255,255,0.32)";
+  [[70, 96, 58], [168, 128, 42], [252, 84, 50], [430, 270, 68], [64, 308, 52], [312, 330, 46]].forEach(
+    ([cx, cy, radius]) => {
+      for (let lobe = -1; lobe <= 1; lobe += 1) {
+        context.beginPath();
+        context.ellipse(cx + lobe * radius * 0.62, cy, radius * 0.62, radius * 0.3, 0, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  );
+
   return new THREE.CanvasTexture(canvas);
 }
 
@@ -1487,7 +1572,9 @@ function trackBoundary(roadWidth) {
   return roadWidth / 2 + WALL_OFFSET - WALL_HALF_WIDTH;
 }
 
+let cachedGuardrailStripeTexture = null;
 function guardrailStripeTexture() {
+  if (cachedGuardrailStripeTexture) return cachedGuardrailStripeTexture;
   const canvas = document.createElement("canvas");
   canvas.width = 64;
   canvas.height = 16;
@@ -1507,7 +1594,11 @@ function guardrailStripeTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  return texture;
+  // Note: THREE.Texture doesn't come with a `userData` object out of the
+  // box (unlike Object3D/Material) — create it ourselves before tagging.
+  texture.userData = { persistent: true };
+  cachedGuardrailStripeTexture = texture;
+  return cachedGuardrailStripeTexture;
 }
 
 function buildGuardrailGeometry(points, width, side) {
@@ -1646,7 +1737,13 @@ function buildDecorObject(kind) {
   return group;
 }
 
+// Bug fix: this used to build a brand new <canvas> + CanvasTexture every time
+// it was called (every race start, and every time a "fake_box" trap was
+// thrown), and none of those textures were ever disposed. Cache and reuse a
+// single texture instance instead.
+let cachedQuestionMarkTexture = null;
 function questionMarkTexture() {
+  if (cachedQuestionMarkTexture) return cachedQuestionMarkTexture;
   const canvas = document.createElement("canvas");
   canvas.width = 128;
   canvas.height = 128;
@@ -1661,7 +1758,9 @@ function questionMarkTexture() {
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.fillText("?", 64, 70);
-  return new THREE.CanvasTexture(canvas);
+  cachedQuestionMarkTexture = new THREE.CanvasTexture(canvas);
+  cachedQuestionMarkTexture.userData = { persistent: true };
+  return cachedQuestionMarkTexture;
 }
 
 function buildItemBoxes(points, scene) {
@@ -1729,6 +1828,13 @@ function startRace() {
   sun.shadow.bias = -0.0015;
   state.scene.add(sun);
 
+  // Visual polish: a dim, cool-toned bounce light from the opposite side of
+  // the sun. Cheap (no shadow map) but it keeps the shadow side of karts
+  // and decor from going flat black, which reads much richer on screen.
+  const bounce = new THREE.DirectionalLight(0x89a6ff, 0.28);
+  bounce.position.set(-180, 90, -140);
+  state.scene.add(bounce);
+
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: state.selectedMap.ground, roughness: 1 }));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
@@ -1769,7 +1875,8 @@ function startRace() {
     });
     const usedIds = new Set([state.selectedChar.id, ...others.map((player) => player.characterId)]);
     const remainingSlots = Math.max(0, 4 - karts.length);
-    const bots = CHARACTERS.filter((character) => !usedIds.has(character.id)).sort(() => Math.random() - 0.5).slice(0, remainingSlots);
+    const botSeed = hashString(`${state.roomCode || "kaktos"}:${state.selectedMap.id}`);
+    const bots = seededShuffle(CHARACTERS.filter((character) => !usedIds.has(character.id)), botSeed).slice(0, remainingSlots);
     bots.forEach((character) => {
       karts.push(new Kart(character, false, startOffsets[karts.length % startOffsets.length], state.selectedMap.points, kartGroup));
     });
@@ -1809,6 +1916,7 @@ function startRace() {
       checkRaceEnd();
       updateCamera(false);
       drawSpeedometer();
+      updateSpeedFX(state.karts[0]);
       if (state.mode === "online") {
         state.netSendAccum = (state.netSendAccum || 0) + deltaTime;
         if (state.netSendAccum > 0.08) {
@@ -1849,6 +1957,13 @@ function startCountdown() {
 }
 
 function updateItems(deltaTime) {
+  // Visual polish: pulse the shared item-box material's glow instead of
+  // leaving it at a flat emissiveIntensity — gives the boxes an arcade-y
+  // "pick me up" shimmer. Cheap: one shared material, no extra lights.
+  const boxMaterial = state.itemBoxes[0]?.mesh.material;
+  if (boxMaterial) {
+    boxMaterial.emissiveIntensity = 0.35 + Math.sin(performance.now() * 0.004) * 0.18;
+  }
   state.itemBoxes.forEach((box) => {
     if (box.active) {
       box.mesh.rotation.y += deltaTime * 1.6;
@@ -1892,6 +2007,22 @@ function updateTraps(deltaTime) {
       state.traps.splice(index, 1);
     }
   }
+}
+
+// Visual polish: reflects the player kart's boost/drift state as a
+// screen-space glow (see #fxOverlay in styles.css) — same color language as
+// the kart's own emissive tint in Kart.update(), so the feedback reads
+// consistently whether you're looking at the kart or the edges of the screen.
+function updateSpeedFX(player) {
+  const overlay = document.getElementById("fxOverlay");
+  if (!overlay || !player) return;
+  const boosting = player.boostTimer > 0 || player.starTimer > 0 || player.bulletTimer > 0;
+  const driftTier = !boosting && player.isDrifting
+    ? (player.driftCharge > 1.7 ? "purple" : player.driftCharge > 0.8 ? "orange" : null)
+    : null;
+  overlay.classList.toggle("boosting", boosting);
+  overlay.classList.toggle("drift-purple", driftTier === "purple");
+  overlay.classList.toggle("drift-orange", driftTier === "orange");
 }
 
 function drawSpeedometer() {
@@ -1971,6 +2102,40 @@ function updateCamera(immediate) {
   if (immediate) state.camera.position.copy(targetPosition);
   else state.camera.position.lerp(targetPosition, 0.12);
   state.camera.lookAt(new THREE.Vector3(player.x + Math.cos(player.angle) * 10, 2, player.z + Math.sin(player.angle) * 10));
+}
+
+// Deterministic PRNG (mulberry32) + seeded shuffle, used so every client in
+// the same online room fills empty grid slots with the *same* filler bots
+// in the *same* order. `.sort(() => Math.random() - 0.5)` was previously
+// called independently on each client, so players in the same race would
+// each see a different, unsynced set of filler bots — a confusing
+// multiplayer bug since those bots are never network-synced.
+function mulberry32(seed) {
+  let a = seed | 0;
+  return function generate() {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hashString(text) {
+  let hash = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (Math.imul(31, hash) + text.charCodeAt(index)) | 0;
+  }
+  return hash;
+}
+
+function seededShuffle(list, seed) {
+  const random = mulberry32(seed);
+  const copy = [...list];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [copy[index], copy[swapIndex]] = [copy[swapIndex], copy[index]];
+  }
+  return copy;
 }
 
 function rankKarts() {
@@ -2058,8 +2223,29 @@ function setOnlineStatus(text) {
   if (element) element.textContent = text;
 }
 
-function connectSocket(onOpenPayload) {
-  setOnlineStatus("Conectando...");
+function setConnPill(text) {
+  const pill = document.getElementById("connPill");
+  if (!pill) return;
+  if (text) {
+    pill.textContent = text;
+    pill.hidden = false;
+  } else {
+    pill.hidden = true;
+  }
+}
+
+const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 8000];
+
+// Multiplayer fix: previously a dropped WebSocket (wifi hiccup, server
+// restart, phone locking mid-tab-switch) just sat there — `state.socket`
+// stayed non-null but CLOSED, `sendMessage` silently swallowed every future
+// send, and the player only found out something was wrong when nothing
+// worked anymore. We now tell connectSocket whether this close was
+// something *we* asked for (leaving the room on purpose) vs. an unexpected
+// drop, and retry with backoff in the latter case.
+function connectSocket(onOpenPayload, isReconnect) {
+  setOnlineStatus(isReconnect ? "Reconectando..." : "Conectando...");
+  if (isReconnect) setConnPill("📶 Conexão perdida — reconectando...");
   let socket;
   try {
     socket = new WebSocket(MULTIPLAYER_SERVER_URL);
@@ -2068,30 +2254,65 @@ function connectSocket(onOpenPayload) {
     return;
   }
   state.socket = socket;
-  socket.addEventListener("open", () => socket.send(JSON.stringify(onOpenPayload)));
+  state.lastConnectPayload = onOpenPayload;
+  state.intentionalDisconnect = false;
+  socket.addEventListener("open", () => {
+    state.reconnectAttempts = 0;
+    socket.send(JSON.stringify(onOpenPayload));
+  });
   socket.addEventListener("message", (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
     handleServerMessage(message);
   });
   socket.addEventListener("close", () => {
+    if (state.socket !== socket) return; // superseded by a newer connection
+    state.socket = null;
+    if (state.intentionalDisconnect) return;
+
     if (state.currentScreen === "lobbyScreen" || state.currentScreen === "onlineScreen") {
       setOnlineStatus("Conexão perdida com o servidor.");
     }
+    if (state.raceActive && !state.paused) togglePause();
+    scheduleReconnect();
   });
   socket.addEventListener("error", () => {
     setOnlineStatus("Não foi possível conectar. Verifique se o servidor multiplayer está rodando.");
   });
 }
 
+function scheduleReconnect() {
+  if (!state.roomCode || !state.selectedChar) return; // never actually joined a room
+  if (state.reconnectAttempts >= RECONNECT_DELAYS.length) {
+    setConnPill(null);
+    setOnlineStatus("Não foi possível reconectar. Verifique sua internet e tente de novo.");
+    return;
+  }
+  const delay = RECONNECT_DELAYS[state.reconnectAttempts];
+  state.reconnectAttempts += 1;
+  setConnPill(`📶 Conexão perdida — tentando de novo (${state.reconnectAttempts}/${RECONNECT_DELAYS.length})...`);
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = setTimeout(() => {
+    connectSocket({ type: "join", code: state.roomCode, characterId: state.selectedChar.id, name: state.selectedChar.name }, true);
+  }, delay);
+}
+
 function handleServerMessage(message) {
   if (message.type === "joined") {
+    const wasMidRace = state.raceActive;
     state.playerId = message.playerId;
     state.roomCode = message.code;
     state.isHost = message.isHost;
+    state.reconnectAttempts = 0;
+    setConnPill(null);
     document.getElementById("lobbyCode").textContent = message.code;
     setOnlineStatus("");
-    showScreen("lobbyScreen");
+    // Bug fix: a reconnect mid-race used to always jump back to the lobby
+    // screen (showScreen("lobbyScreen") ran unconditionally here), yanking
+    // the player out of a race they were still actively playing the moment
+    // their connection recovered. Only send them to the lobby if they
+    // weren't already racing.
+    if (!wasMidRace) showScreen("lobbyScreen");
   } else if (message.type === "error") {
     setOnlineStatus(message.message);
   } else if (message.type === "roomState") {
@@ -2114,6 +2335,12 @@ function handleServerMessage(message) {
   } else if (message.type === "emote") {
     const kart = state.remoteKarts[message.playerId];
     if (kart) showEmoteOverKart(kart, message.emoji);
+  } else if (message.type === "item") {
+    const kart = state.remoteKarts[message.playerId];
+    if (kart && ITEM_TYPES.includes(message.itemKind)) {
+      kart.item = message.itemKind;
+      triggerItemUse(kart);
+    }
   }
 }
 
@@ -2149,6 +2376,10 @@ function renderLobby(roomState) {
 }
 
 function leaveRoom() {
+  state.intentionalDisconnect = true;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectAttempts = 0;
+  setConnPill(null);
   if (state.socket) {
     state.socket.close();
     state.socket = null;
