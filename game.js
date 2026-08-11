@@ -189,11 +189,13 @@ function generateRoundedRect(halfWidth, halfHeight, radius, cornerSegments) {
   return points;
 }
 
+// Colors punched up toward a more saturated, "toy arcade kart" look (was
+// leaning muted/pastel-desaturated) — same theme per map, just more vivid.
 const MAPS = [
-  { id: "duna", name: "Duna Solar", desc: "Oval veloz no deserto ao pôr do sol", skyTop: "#ff9d52", skyBottom: "#ffe3a8", ground: 0xd9a75c, road: 0x6b4f38, fog: 0xffb35f, points: generateOval(340, 230, 36), width: 70, decor: "cactus" },
-  { id: "canyon", name: "Canyon Espinho", desc: "Pista em oito cercada por rochas", skyTop: "#e8552f", skyBottom: "#ffb27a", ground: 0xb5502f, road: 0x4a3327, fog: 0xff7a54, points: generateFigureEight(360, 38), width: 64, decor: "rock" },
-  { id: "oasis", name: "Oásis Verde", desc: "Curvas sinuosas entre palmeiras", skyTop: "#3fa7c9", skyBottom: "#bdeaf0", ground: 0x4f8a5b, road: 0x5a4534, fog: 0x7fd1e0, points: generateWavyLoop(300, 90, 3, 42), width: 68, decor: "palm" },
-  { id: "angelo", name: "Rua Angelo Rossa", desc: "Quarteirão de bairro ao entardecer, entre casas e postes", skyTop: "#f2a1c1", skyBottom: "#ffd9a0", ground: 0x6f9a5c, road: 0x4a4a52, fog: 0xf3b8c8, points: generateRoundedRect(300, 190, 90, 10), width: 58, decor: "houses" },
+  { id: "duna", name: "Duna Solar", desc: "Oval veloz no deserto ao pôr do sol", skyTop: "#ff8a3d", skyBottom: "#ffdf8a", ground: 0xf0ab3a, road: 0x7a5738, fog: 0xffb35f, points: generateOval(340, 230, 36), width: 70, decor: "cactus" },
+  { id: "canyon", name: "Canyon Espinho", desc: "Pista em oito cercada por rochas", skyTop: "#f04a22", skyBottom: "#ffa060", ground: 0xd35a26, road: 0x5c3a26, fog: 0xff7a54, points: generateFigureEight(360, 38), width: 64, decor: "rock" },
+  { id: "oasis", name: "Oásis Verde", desc: "Curvas sinuosas entre palmeiras", skyTop: "#2f9fd4", skyBottom: "#a8e6f0", ground: 0x3fae5b, road: 0x5a4534, fog: 0x7fd1e0, points: generateWavyLoop(300, 90, 3, 42), width: 68, decor: "palm" },
+  { id: "angelo", name: "Rua Angelo Rossa", desc: "Quarteirão de bairro ao entardecer, entre casas e postes", skyTop: "#ef7fc0", skyBottom: "#ffd08a", ground: 0x4fae57, road: 0x454b58, fog: 0xf3b8c8, points: generateRoundedRect(300, 190, 90, 10), width: 58, decor: "houses" },
 ];
 
 function mapThumbnail(map) {
@@ -599,40 +601,69 @@ function playHitSound() {
 }
 
 // Engine hum for the player's own kart — the car used to be completely
-// silent except for one-shot pickup/use/hit stingers. Two slightly
-// detuned sawtooth oscillators through a lowpass filter, both tracking
-// the player's current speed each frame: idles low and mellow, climbs in
-// pitch/brightness/volume under acceleration, like a simple engine rev.
+// silent except for one-shot pickup/use/hit stingers.
+//
+// v1 of this (two sawtooths detuned against each other, filtered bright up
+// to ~2.6kHz) read as a harsh, buzzy "kazoo" rather than an engine —
+// reported as "muito estranho". Reworked with a more standard small-engine
+// recipe instead:
+//  - one sawtooth (the harmonic "buzz" body) + one square one octave below
+//    it (adds low-end weight so it doesn't sound thin on its own)
+//  - a lowpass filter kept much darker overall (tops out well below the old
+//    version) so it stays a warm rumble instead of a nasal whine
+//  - a slow sine LFO modulating the output gain — a simple "putt-putt"
+//    idle chug, tapering off as speed rises so it smooths into a drone at
+//    speed, closer to how a small combustion engine actually behaves
 // Scoped to the player's own kart only (no per-AI/remote engine — that
 // would need spatial audio to sound right and adds a lot of nodes for
 // limited payoff in a casual game).
 let engineOsc1 = null;
-let engineOsc2 = null;
+let engineOscSub = null;
 let engineFilter = null;
 let engineGain = null;
+let engineLFO = null;
+let engineLFOGain = null;
 
 function ensureEngineSound() {
   ensureAudio();
   if (audioCtx.state === "suspended") audioCtx.resume();
   if (engineOsc1) return;
+
   engineOsc1 = audioCtx.createOscillator();
   engineOsc1.type = "sawtooth";
-  engineOsc1.frequency.value = 55;
-  engineOsc2 = audioCtx.createOscillator();
-  engineOsc2.type = "sawtooth";
-  engineOsc2.frequency.value = 55;
-  engineOsc2.detune.value = 11; // slight beating, less like a pure buzz
+  engineOsc1.frequency.value = 50;
+
+  engineOscSub = audioCtx.createOscillator();
+  engineOscSub.type = "square";
+  engineOscSub.frequency.value = 25;
+
   engineFilter = audioCtx.createBiquadFilter();
   engineFilter.type = "lowpass";
-  engineFilter.frequency.value = 260;
+  engineFilter.frequency.value = 180;
+  engineFilter.Q.value = 0.6;
+
   engineGain = audioCtx.createGain();
   engineGain.gain.value = 0;
+
+  // Idle "putter": a slow sine wave added on top of the gain param's own
+  // value (Web Audio sums AudioParam automation with any connected
+  // signal), giving a rhythmic chug instead of a dead-flat tone.
+  engineLFO = audioCtx.createOscillator();
+  engineLFO.type = "sine";
+  engineLFO.frequency.value = 10;
+  engineLFOGain = audioCtx.createGain();
+  engineLFOGain.gain.value = 0.03;
+  engineLFO.connect(engineLFOGain);
+  engineLFOGain.connect(engineGain.gain);
+
   engineOsc1.connect(engineFilter);
-  engineOsc2.connect(engineFilter);
+  engineOscSub.connect(engineFilter);
   engineFilter.connect(engineGain);
   engineGain.connect(sfxGain); // sfxGain already respects the mute toggle
+
   engineOsc1.start();
-  engineOsc2.start();
+  engineOscSub.start();
+  engineLFO.start();
 }
 
 function updateEngineSound(kart) {
@@ -640,10 +671,15 @@ function updateEngineSound(kart) {
   const speedRatio = Math.min(1, Math.abs(kart.speed) / 55);
   const now = audioCtx.currentTime;
   const smoothing = 0.09;
-  engineOsc1.frequency.setTargetAtTime(52 + speedRatio * 150, now, smoothing);
-  engineOsc2.frequency.setTargetAtTime((52 + speedRatio * 150) * 1.006, now, smoothing);
-  engineFilter.frequency.setTargetAtTime(220 + speedRatio * 2400, now, smoothing);
-  engineGain.gain.setTargetAtTime(0.045 + speedRatio * 0.085, now, smoothing);
+  const baseFreq = 46 + speedRatio * 118;
+  engineOsc1.frequency.setTargetAtTime(baseFreq, now, smoothing);
+  engineOscSub.frequency.setTargetAtTime(baseFreq / 2, now, smoothing);
+  engineFilter.frequency.setTargetAtTime(160 + speedRatio * 900, now, smoothing);
+  engineGain.gain.setTargetAtTime(0.05 + speedRatio * 0.075, now, smoothing);
+  // Putter is most noticeable at idle/low speed and smooths out once
+  // you're actually moving, like a real engine settling into a drone.
+  engineLFO.frequency.setTargetAtTime(9 + speedRatio * 16, now, smoothing);
+  engineLFOGain.gain.setTargetAtTime(0.035 - speedRatio * 0.026, now, smoothing);
 }
 
 function fadeOutEngineSound() {
@@ -653,15 +689,20 @@ function fadeOutEngineSound() {
 
 function stopEngineSound() {
   engineOsc1?.stop();
-  engineOsc2?.stop();
+  engineOscSub?.stop();
+  engineLFO?.stop();
   engineOsc1?.disconnect();
-  engineOsc2?.disconnect();
+  engineOscSub?.disconnect();
+  engineLFO?.disconnect();
+  engineLFOGain?.disconnect();
   engineFilter?.disconnect();
   engineGain?.disconnect();
   engineOsc1 = null;
-  engineOsc2 = null;
+  engineOscSub = null;
   engineFilter = null;
   engineGain = null;
+  engineLFO = null;
+  engineLFOGain = null;
 }
 
 function playKick(time) {
@@ -1697,7 +1738,7 @@ function buildRoadMesh(points, width, color) {
   geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.95, metalness: 0.02 }));
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0.02 }));
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -1778,8 +1819,104 @@ function buildGuardrailGeometry(points, width, side) {
   return geometry;
 }
 
+// Visual polish (Mario Kart-style scenery pass): a red/white checkered curb
+// hugging both edges of the road, the kind of "kart track" visual shorthand
+// that reads instantly — every segment alternates color so it's a genuine
+// checker pattern, not a repeating texture that can drift out of sync with
+// track curvature.
+function buildCurbStrip(points, roadWidth, scene) {
+  const group = new THREE.Group();
+  const curbWidth = 3.2;
+  const curbHeight = 0.14; // a real (if small) raised curb, not just a flat decal
+  // Unlit on purpose: curbs read as flat "painted" graphic markers in every
+  // real kart-racer (not physically shaded surfaces). MeshBasicMaterial
+  // alone wasn't enough, though — the renderer's ACESFilmicToneMapping
+  // applies to every material by default (toneMapped defaults to true even
+  // on "unlit" materials), which was compressing the color to a pale pink
+  // right along with everything else. `toneMapped = false` opts these two
+  // out so they render as the exact bold color specified, like a HUD chip.
+  const redMaterial = new THREE.MeshBasicMaterial({ color: 0xe2402f, toneMapped: false });
+  const whiteMaterial = new THREE.MeshBasicMaterial({ color: 0xf5f0e6, toneMapped: false });
+
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const start = points[index];
+    const end = points[index + 1];
+    const dx = end.x - start.x;
+    const dz = end.z - start.z;
+    const segLength = Math.hypot(dx, dz) || 1;
+    const angle = Math.atan2(dz, dx);
+    const perpX = -dz / segLength;
+    const perpZ = dx / segLength;
+    const midX = (start.x + end.x) / 2;
+    const midZ = (start.z + end.z) / 2;
+    const material = index % 2 === 0 ? redMaterial : whiteMaterial;
+
+    [1, -1].forEach((side) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(curbWidth, curbHeight, segLength * 1.04), material);
+      // Sit squarely on the paved surface, hugging the inside of the road
+      // edge — like a real curb, not out in the runoff/sand where it'd
+      // fight visually with the guardrail's own candy stripe right next to it.
+      const offset = side * (roadWidth / 2 - curbWidth / 2 - 0.15);
+      mesh.rotation.y = Math.PI / 2 - angle;
+      mesh.position.set(midX + perpX * offset, curbHeight / 2 + 0.015, midZ + perpZ * offset);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    });
+  }
+  scene.add(group);
+  return group;
+}
+
+// Festive triangular pennant bunting strung across the start/finish line,
+// like the flag rows over a real karting track's starting grid.
+function buildStartBanner(points, roadWidth, scene) {
+  const start = points[0];
+  const next = points[1];
+  const angle = Math.atan2(next.z - start.z, next.x - start.x);
+  const perpX = -Math.sin(angle);
+  const perpZ = Math.cos(angle);
+  const colors = [0xf8b84e, 0xe95e83, 0x5fae66, 0xf0cc8a, 0xc99752];
+  const poleHeight = 9;
+  const flagCount = 12;
+  const group = new THREE.Group();
+
+  [-1, 1].forEach((side) => {
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.25, 0.3, poleHeight, 8),
+      new THREE.MeshStandardMaterial({ color: 0xe9e2d0, roughness: 0.6 })
+    );
+    const poleOffset = (roadWidth / 2 + 2.5) * side;
+    pole.position.set(start.x + perpX * poleOffset, poleHeight / 2, start.z + perpZ * poleOffset);
+    pole.castShadow = true;
+    group.add(pole);
+  });
+
+  for (let index = 0; index < flagCount; index += 1) {
+    const t = index / (flagCount - 1);
+    const flag = new THREE.Mesh(
+      new THREE.ConeGeometry(0.55, 0.9, 3),
+      new THREE.MeshStandardMaterial({ color: colors[index % colors.length], roughness: 0.5, side: THREE.DoubleSide })
+    );
+    const lateral = (t - 0.5) * (roadWidth + 5);
+    const sag = Math.sin(t * Math.PI) * 1.4; // simple catenary-ish droop between the two poles
+    flag.position.set(start.x + perpX * lateral, poleHeight - 1 - sag, start.z + perpZ * lateral);
+    flag.rotation.x = Math.PI;
+    flag.rotation.z = angle;
+    flag.castShadow = true;
+    group.add(flag);
+  }
+
+  scene.add(group);
+  return group;
+}
+
 function buildGuardrails(points, width, scene) {
-  const material = new THREE.MeshStandardMaterial({ map: guardrailStripeTexture(), roughness: 0.55, side: THREE.DoubleSide });
+  // toneMapped: false for the same reason as the curb material below — keeps
+  // the red/white candy stripe reading as bold color instead of getting
+  // compressed toward pastel pink by ACESFilmicToneMapping. Still a lit
+  // MeshStandardMaterial (not Basic) so the wall keeps its sense of depth.
+  const material = new THREE.MeshStandardMaterial({ map: guardrailStripeTexture(), roughness: 0.55, side: THREE.DoubleSide, toneMapped: false });
   [-1, 1].forEach((side) => {
     const mesh = new THREE.Mesh(buildGuardrailGeometry(points, width, side), material);
     mesh.castShadow = true;
@@ -1947,12 +2084,19 @@ function startRace() {
   state.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   state.renderer.outputEncoding = THREE.sRGBEncoding;
   state.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  state.renderer.toneMappingExposure = 1.1;
+  // Note: higher exposure does NOT mean more vivid colors under this
+  // light rig — it pushes highlights closer to clipping/white, which
+  // *desaturates* mid-tones under ACESFilmicToneMapping. Went slightly
+  // below the original 1.1 instead, which reads more saturated in practice.
+  state.renderer.toneMappingExposure = 1.02;
   container.appendChild(state.renderer.domElement);
   resizeRenderer();
 
-  state.scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 0.85));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  // Slightly dimmer than before (was 0.85/1.1) — the old values pushed
+  // material colors close enough to overexposed that they read as pale
+  // pastel instead of vivid, especially on saturated track markings.
+  state.scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 0.72));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.95);
   sun.position.set(220, 320, 120);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
@@ -1972,13 +2116,15 @@ function startRace() {
   bounce.position.set(-180, 90, -140);
   state.scene.add(bounce);
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: state.selectedMap.ground, roughness: 1 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: state.selectedMap.ground, roughness: 0.88 }));
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   state.scene.add(ground);
   state.scene.add(buildRoadMesh(state.selectedMap.points, state.selectedMap.width, state.selectedMap.road));
+  buildCurbStrip(state.selectedMap.points, state.selectedMap.width, state.scene);
   buildDecor(state.selectedMap.points, state.selectedMap.width, state.selectedMap.decor, state.scene);
   buildGuardrails(state.selectedMap.points, state.selectedMap.width, state.scene);
+  buildStartBanner(state.selectedMap.points, state.selectedMap.width, state.scene);
   state.itemBoxes = buildItemBoxes(state.selectedMap.points, state.scene);
   state.traps = [];
   state.projectiles = [];
