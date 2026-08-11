@@ -191,11 +191,16 @@ function generateRoundedRect(halfWidth, halfHeight, radius, cornerSegments) {
 
 // Colors punched up toward a more saturated, "toy arcade kart" look (was
 // leaning muted/pastel-desaturated) — same theme per map, just more vivid.
+// All four tracks got the same "busy, landmark-filled circuit" treatment
+// (inspired by the density of big real-world-city kart tracks — skyline
+// landmarks visible from anywhere on the lap, dense scenery, never a bare
+// stretch) via decorDensity (extra decor per lap) + landmarks (one or two
+// big signature structures placed once, not scattered like regular decor).
 const MAPS = [
-  { id: "duna", name: "Duna Solar", desc: "Oval veloz no deserto ao pôr do sol", skyTop: "#ff8a3d", skyBottom: "#ffdf8a", ground: 0xf0ab3a, road: 0x7a5738, fog: 0xffb35f, points: generateOval(340, 230, 36), width: 70, decor: "cactus" },
-  { id: "canyon", name: "Canyon Espinho", desc: "Pista em oito cercada por rochas", skyTop: "#f04a22", skyBottom: "#ffa060", ground: 0xd35a26, road: 0x5c3a26, fog: 0xff7a54, points: generateFigureEight(360, 38), width: 64, decor: "rock" },
-  { id: "oasis", name: "Oásis Verde", desc: "Curvas sinuosas entre palmeiras", skyTop: "#2f9fd4", skyBottom: "#a8e6f0", ground: 0x3fae5b, road: 0x5a4534, fog: 0x7fd1e0, points: generateWavyLoop(300, 90, 3, 42), width: 68, decor: "palm" },
-  { id: "angelo", name: "Rua Angelo Rossa", desc: "Quarteirão de bairro ao entardecer, entre casas e postes", skyTop: "#ef7fc0", skyBottom: "#ffd08a", ground: 0x4fae57, road: 0x454b58, fog: 0xf3b8c8, points: generateRoundedRect(300, 190, 90, 10), width: 58, decor: "houses" },
+  { id: "duna", name: "Duna Solar", desc: "Oval veloz no deserto ao pôr do sol, entre um obelisco de cacto gigante e um arco de pedra", skyTop: "#ff8a3d", skyBottom: "#ffdf8a", ground: 0xf0ab3a, road: 0x7a5738, fog: 0xffb35f, points: generateOval(340, 230, 36), width: 70, decor: "cactus", decorDensity: 1.7, landmarks: "desert" },
+  { id: "canyon", name: "Canyon Espinho", desc: "Pista em oito cercada por rochas, sob duas agulhas de pedra gigantes", skyTop: "#f04a22", skyBottom: "#ffa060", ground: 0xd35a26, road: 0x5c3a26, fog: 0xff7a54, points: generateFigureEight(360, 38), width: 64, decor: "rock", decorDensity: 1.7, landmarks: "canyon" },
+  { id: "oasis", name: "Oásis Verde", desc: "Curvas sinuosas entre palmeiras e uma grande lagoa refletindo o céu", skyTop: "#2f9fd4", skyBottom: "#a8e6f0", ground: 0x3fae5b, road: 0x5a4534, fog: 0x7fd1e0, points: generateWavyLoop(300, 90, 3, 42), width: 68, decor: "palm", decorDensity: 1.7, landmarks: "oasis" },
+  { id: "angelo", name: "Rua Angelo Rossa", desc: "Volta pela cidade ao entardecer, entre prédios, roda-gigante e a torre do relógio", skyTop: "#ef7fc0", skyBottom: "#ffd08a", ground: 0x4fae57, road: 0x454b58, fog: 0xf3b8c8, points: generateRoundedRect(300, 190, 90, 10), width: 58, decor: "houses", decorDensity: 1.9, landmarks: "city" },
 ];
 
 function mapThumbnail(map) {
@@ -1925,8 +1930,8 @@ function buildGuardrails(points, width, scene) {
   });
 }
 
-function buildDecor(points, width, kind, scene) {
-  const decorCount = 64;
+function buildDecor(points, width, kind, scene, density) {
+  const decorCount = Math.round(64 * (density || 1));
   for (let index = 0; index < decorCount; index += 1) {
     const pointIndex = Math.floor((index / decorCount) * (points.length - 1));
     const point = points[pointIndex];
@@ -2009,6 +2014,211 @@ function buildDecorObject(kind) {
     }
   }
   return group;
+}
+
+// --- Landmarks ---------------------------------------------------------
+// One or two big, one-off signature structures per track (not scattered
+// like regular decor) — the kind of skyline piece you can spot from
+// anywhere on the lap. Inspired by how busy, landmark-filled real-world
+// circuit tracks read in other kart games: a wheel/tower/arch you keep
+// driving past, not just filler scenery.
+
+function landmarkSpot(points, width, t, sideOffset, side) {
+  const index = Math.max(0, Math.min(points.length - 2, Math.floor(t * (points.length - 1))));
+  const point = points[index];
+  const next = points[Math.min(index + 1, points.length - 1)];
+  const dx = next.x - point.x;
+  const dz = next.z - point.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const perpX = (-dz / len) * side;
+  const perpZ = (dx / len) * side;
+  return { x: point.x + perpX * (width / 2 + sideOffset), z: point.z + perpZ * (width / 2 + sideOffset) };
+}
+
+function placeLandmark(object, spot, scene) {
+  object.position.set(spot.x, 0, spot.z);
+  object.traverse((child) => { if (child.isMesh) { child.castShadow = true; child.receiveShadow = true; } });
+  scene.add(object);
+}
+
+function buildClockTower() {
+  const group = new THREE.Group();
+  const stone = new THREE.MeshStandardMaterial({ color: 0xcabf9e, roughness: 0.8 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x8a7550, roughness: 0.7 });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(9, 8, 9), stone);
+  base.position.y = 4;
+  group.add(base);
+  const shaft = new THREE.Mesh(new THREE.BoxGeometry(6.4, 34, 6.4), stone);
+  shaft.position.y = 25;
+  group.add(shaft);
+  [8, 16, 24, 32].forEach((y) => {
+    const band = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.6, 6.8), trim);
+    band.position.y = y;
+    group.add(band);
+  });
+  const clockHousing = new THREE.Mesh(new THREE.BoxGeometry(7.4, 7.4, 1.2), trim);
+  clockHousing.position.set(0, 38, 3.3);
+  group.add(clockHousing);
+  const clockFace = new THREE.Mesh(
+    new THREE.CircleGeometry(3, 24),
+    new THREE.MeshStandardMaterial({ color: 0xfff6dd, roughness: 0.4, emissive: 0xffe9a8, emissiveIntensity: 0.35, toneMapped: false })
+  );
+  clockFace.position.set(0, 38, 3.95);
+  group.add(clockFace);
+  [[0, 1.6, 0.15], [1.1, 0, 0.1]].forEach(([hx, hy]) => {
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.35, hy || 1.6, 0.1), new THREE.MeshStandardMaterial({ color: 0x2a2018, toneMapped: false }));
+    hand.position.set(0, 38, 4.05);
+    hand.rotation.z = hx === 0 ? 0 : -Math.PI / 2;
+    group.add(hand);
+  });
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(6.6, 10, 4), new THREE.MeshStandardMaterial({ color: 0x3f7a68, roughness: 0.6 }));
+  roof.rotation.y = Math.PI / 4;
+  roof.position.y = 47;
+  group.add(roof);
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.4, 4, 8), trim);
+  spire.position.y = 54;
+  group.add(spire);
+  return group;
+}
+
+function buildFerrisWheel() {
+  const group = new THREE.Group();
+  const wheelRadius = 22;
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(wheelRadius, 0.7, 10, 28),
+    new THREE.MeshStandardMaterial({ color: 0xe95e83, roughness: 0.4, metalness: 0.3, toneMapped: false })
+  );
+  rim.position.y = wheelRadius + 6;
+  group.add(rim);
+  const spokeMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f0e6, roughness: 0.5, toneMapped: false });
+  const cabinColors = [0xf8b84e, 0x5fae66, 0x4aa8ff, 0xe95e83, 0xc99752, 0xffe27a];
+  const spokeCount = 12;
+  for (let index = 0; index < spokeCount; index += 1) {
+    const angle = (index / spokeCount) * Math.PI * 2;
+    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, wheelRadius, 6), spokeMaterial);
+    // Cylinders point along local +Y by default; rotating around Z by
+    // (angle - 90°) swings that axis to point at (cos(angle), sin(angle))
+    // in the wheel's own XY plane, so each spoke actually radiates outward
+    // at its own angle instead of all twelve landing in the same spot.
+    spoke.rotation.z = angle - Math.PI / 2;
+    spoke.position.set(Math.cos(angle) * (wheelRadius / 2), wheelRadius + 6 + Math.sin(angle) * (wheelRadius / 2), 0);
+    group.add(spoke);
+    const cabin = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 2.2, 2.2),
+      new THREE.MeshStandardMaterial({ color: cabinColors[index % cabinColors.length], roughness: 0.4, toneMapped: false })
+    );
+    cabin.position.set(Math.cos(angle) * wheelRadius, wheelRadius + 6 + Math.sin(angle) * wheelRadius, 0);
+    group.add(cabin);
+  }
+  const legMaterial = new THREE.MeshStandardMaterial({ color: 0xd9d2c0, roughness: 0.6 });
+  [-1, 1].forEach((side) => {
+    [-1, 1].forEach((depth) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.9, wheelRadius + 8, 8), legMaterial);
+      leg.position.set(side * 6, (wheelRadius + 6) / 2, depth * 4);
+      leg.rotation.z = side * 0.18;
+      group.add(leg);
+    });
+  });
+  return group;
+}
+
+function buildGiantCactus() {
+  const group = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({ color: 0x3fae5b, roughness: 0.65 });
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.2, 26, 12), material);
+  trunk.position.y = 13;
+  group.add(trunk);
+  [
+    { y: 12, side: 1 },
+    { y: 17, side: -1 },
+  ].forEach(({ y, side }) => {
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.5, 10, 10), material);
+    arm.position.set(side * 3.2, y + 4, 0);
+    arm.rotation.z = side * (Math.PI / 5);
+    group.add(arm);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 6, 10), material);
+    tip.position.set(side * 6.4, y + 8.5, 0);
+    group.add(tip);
+  });
+  return group;
+}
+
+function buildStoneArch() {
+  const group = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({ color: 0xc98a4f, roughness: 0.85, flatShading: true });
+  [-1, 1].forEach((side) => {
+    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(3, 4, 24, 8), material);
+    pillar.position.set(side * 11, 12, 0);
+    group.add(pillar);
+  });
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(11, 4, 8, 12, Math.PI), material);
+  arch.position.y = 24;
+  group.add(arch);
+  return group;
+}
+
+function buildRockSpires() {
+  const group = new THREE.Group();
+  const material = new THREE.MeshStandardMaterial({ color: 0x8a4a32, roughness: 0.9, flatShading: true });
+  [
+    { x: 0, z: 0, base: 6, height: 34 },
+    { x: 9, z: 4, base: 4, height: 22 },
+  ].forEach(({ x, z, base, height }) => {
+    let y = 0;
+    let radius = base;
+    while (y < height) {
+      const segmentHeight = 6 + Math.random() * 3;
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(radius, 0), material);
+      rock.position.set(x, y + segmentHeight / 2, z);
+      rock.rotation.set(Math.random(), Math.random(), Math.random());
+      group.add(rock);
+      y += segmentHeight * 0.7;
+      radius *= 0.82;
+    }
+  });
+  return group;
+}
+
+function buildOasisPond() {
+  const group = new THREE.Group();
+  const water = new THREE.Mesh(
+    new THREE.CircleGeometry(26, 32),
+    new THREE.MeshStandardMaterial({ color: 0x2f9fd4, roughness: 0.15, metalness: 0.4, toneMapped: false })
+  );
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = 0.05;
+  group.add(water);
+  const bank = new THREE.Mesh(
+    new THREE.RingGeometry(26, 29, 32),
+    new THREE.MeshStandardMaterial({ color: 0xd9c88a, roughness: 0.9 })
+  );
+  bank.rotation.x = -Math.PI / 2;
+  bank.position.y = 0.04;
+  group.add(bank);
+  for (let index = 0; index < 6; index += 1) {
+    const angle = (index / 6) * Math.PI * 2;
+    const palm = buildDecorObject("palm");
+    palm.position.set(Math.cos(angle) * 22, 0, Math.sin(angle) * 22);
+    palm.scale.multiplyScalar(1.1 + Math.random() * 0.4);
+    group.add(palm);
+  }
+  return group;
+}
+
+function buildLandmarks(map, scene) {
+  if (!map.landmarks) return;
+  if (map.landmarks === "city") {
+    placeLandmark(buildClockTower(), landmarkSpot(map.points, map.width, 0.06, 55, 1), scene);
+    placeLandmark(buildFerrisWheel(), landmarkSpot(map.points, map.width, 0.55, 70, -1), scene);
+  } else if (map.landmarks === "desert") {
+    placeLandmark(buildGiantCactus(), landmarkSpot(map.points, map.width, 0.12, 45, 1), scene);
+    placeLandmark(buildStoneArch(), landmarkSpot(map.points, map.width, 0.6, 50, -1), scene);
+  } else if (map.landmarks === "canyon") {
+    placeLandmark(buildRockSpires(), landmarkSpot(map.points, map.width, 0.15, 48, 1), scene);
+    placeLandmark(buildRockSpires(), landmarkSpot(map.points, map.width, 0.68, 52, -1), scene);
+  } else if (map.landmarks === "oasis") {
+    placeLandmark(buildOasisPond(), landmarkSpot(map.points, map.width, 0.35, 70, 1), scene);
+  }
 }
 
 // Bug fix: this used to build a brand new <canvas> + CanvasTexture every time
@@ -2122,7 +2332,8 @@ function startRace() {
   state.scene.add(ground);
   state.scene.add(buildRoadMesh(state.selectedMap.points, state.selectedMap.width, state.selectedMap.road));
   buildCurbStrip(state.selectedMap.points, state.selectedMap.width, state.scene);
-  buildDecor(state.selectedMap.points, state.selectedMap.width, state.selectedMap.decor, state.scene);
+  buildDecor(state.selectedMap.points, state.selectedMap.width, state.selectedMap.decor, state.scene, state.selectedMap.decorDensity);
+  buildLandmarks(state.selectedMap, state.scene);
   buildGuardrails(state.selectedMap.points, state.selectedMap.width, state.scene);
   buildStartBanner(state.selectedMap.points, state.selectedMap.width, state.scene);
   state.itemBoxes = buildItemBoxes(state.selectedMap.points, state.scene);
